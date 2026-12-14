@@ -163,7 +163,7 @@
   <canvas id="board"></canvas>
   <div id="hud" hidden>
     <span>Score <strong id="score">0</strong></span>
-    <span>Best <strong id="hud-best">0</strong></span>
+    <span>Best Score <strong id="hud-best">0</strong></span>
   </div>
   <div id="overlay" class="overlay" hidden>
     <div id="overlay-card" class="overlay-card"></div>
@@ -311,7 +311,7 @@
     return snake.length >= BOARD_SIZE * BOARD_SIZE;
   }
 
-  // Pausing is part of the game state: the UI reads `status`, it never tracks
+  // Pausing is part of the simulation state: the UI reads `status`, it never tracks
   // its own booleans. Only a Running Run can be paused and only a Paused Run
   // can be resumed; anything else is left untouched.
   function togglePause(state) {
@@ -464,7 +464,7 @@
     return createBestScoreStore(storage).get() === 40;
   }
 
-  // Runs fn with the real localStorage replaced by a tripwire, so any storage
+  // Calls fn with the real localStorage replaced by a tripwire, so any storage
   // access is counted instead of reaching the browser.
   function countStorageAccesses(fn) {
     var touches = 0;
@@ -718,7 +718,7 @@
       { name: "Entering the cell the tail vacates is legal on a normal Tick", run: checkTailVacatingCellLegal },
       { name: "Entering the tail's cell on an Apple Tick ends the Run with Game Over", run: checkTailCellFatalOnAppleTick },
       { name: "The current Score is visible during a Run", run: checkScoreVisibleDuringRun },
-      { name: "Space or P pauses a Running game and resumes a Paused one", run: checkPauseToggle },
+      { name: "Space or P pauses a Running Run and resumes a Paused Run", run: checkPauseToggle },
       { name: "Pausing freezes the Snake, Apple and Score", run: checkPauseFreezesState },
       { name: "Filling the Board ends the Run with Won", run: checkFullBoardWon },
       { name: "R from Won starts a fresh Run", run: checkRestartFromWon },
@@ -898,13 +898,13 @@
         "<p>Arrows or WASD steer the Snake.</p>" +
         "<p>The Snake moves one cell per Tick.</p>" +
         "<p class=\"start\">Press a direction key to start the Run.</p>" +
-        "<p class=\"hint\">R restarts after the Run ends.</p>";
+        "<p class=\"hint\">Space or P pauses. R restarts after the Run ends.</p>";
     } else if (state.status === "game-over") {
       overlay.hidden = false;
       card.innerHTML =
         "<h1>Game Over</h1>" +
         "<p class=\"final\">Score: " + state.score + "</p>" +
-        "<p class=\"final\">Best: " + bestScore.get() + "</p>" +
+        "<p class=\"final\">Best Score: " + bestScore.get() + "</p>" +
         "<p class=\"start\">Press R to start a new Run.</p>";
     } else if (state.status === "won") {
       overlay.hidden = false;
@@ -912,7 +912,7 @@
         "<h1>Won</h1>" +
         "<p>The Snake filled the Board.</p>" +
         "<p class=\"final\">Score: " + state.score + "</p>" +
-        "<p class=\"final\">Best: " + bestScore.get() + "</p>" +
+        "<p class=\"final\">Best Score: " + bestScore.get() + "</p>" +
         "<p class=\"start\">Press R to start a new Run.</p>";
     } else if (state.status === "paused") {
       overlay.hidden = false;
