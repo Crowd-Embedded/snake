@@ -33,7 +33,7 @@ A change of the **Snake**'s direction, queued by the player and applied on a **T
 _Avoid_: Move, rotate, input
 
 **Run**:
-One playthrough, from the first **Tick** to **Game Over**.
+One playthrough, from the first **Tick** to **Game Over** or **Won**.
 _Avoid_: Game, round, session, attempt
 
 **Score**:
@@ -41,7 +41,7 @@ A **Run**'s standing, rising by one fixed increment per **Apple** eaten.
 _Avoid_: Points, count, tally
 
 **Game Over**:
-The end of a **Run**, caused by the **Snake** hitting the **Board** edge or its own **Segment**.
+An end of a **Run**, caused by the **Snake** hitting the **Board** edge or its own **Segment**.
 _Avoid_: Loss, death, crash
 
 **Won**:
