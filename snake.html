@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snake</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --page: #070b10;
+    --board: #0d1520;
+    --edge: #1b2a3a;
+    --ink: #e6edf3;
+    --muted: #8b9bab;
+    --accent: #8ef0b4;
+    --pass: #7ee787;
+    --fail: #ff7b72;
+  }
+
+  * { box-sizing: border-box; }
+
+  [hidden] { display: none !important; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+  }
+
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    overflow: hidden;
+  }
+
+  #play-view {
+    position: fixed;
+    inset: 0;
+  }
+
+  #board {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(7, 11, 16, 0.72);
+  }
+
+  .overlay-card {
+    max-width: 34rem;
+    padding: 2.25rem 2.5rem;
+    text-align: center;
+    border: 1px solid var(--edge);
+    border-radius: 18px;
+    background: rgba(13, 21, 32, 0.94);
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+  }
+
+  .overlay-card h1 {
+    margin: 0 0 0.85rem;
+    font-size: clamp(2.2rem, 6vw, 3.4rem);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .overlay-card p {
+    margin: 0.4rem 0;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+
+  .overlay-card .start {
+    margin-top: 1.1rem;
+    color: var(--ink);
+    font-weight: 700;
+  }
+
+  .overlay-card .final {
+    color: var(--accent);
+    font-size: 1.4rem;
+    font-weight: 700;
+  }
+
+  .overlay-card .hint {
+    margin-top: 0.9rem;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+
+  #test-view {
+    min-height: 100%;
+    overflow: auto;
+    padding: 2rem clamp(1rem, 4vw, 3rem);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  #test-view h1 {
+    margin: 0 0 1.25rem;
+    font-size: 1.35rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  #test-list {
+    display: grid;
+    gap: 0.45rem;
+    margin: 0 0 1.25rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  #test-list li {
+    padding: 0.6rem 0.8rem;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    background: rgba(13, 21, 32, 0.8);
+    line-height: 1.4;
+  }
+
+  #test-list li.pass { color: var(--pass); border-color: rgba(126, 231, 135, 0.35); }
+  #test-list li.fail { color: var(--fail); border-color: rgba(255, 123, 114, 0.45); }
+
+  #test-summary {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 700;
+  }
+
+  #test-summary.pass { color: var(--pass); }
+  #test-summary.fail { color: var(--fail); }
+</style>
+</head>
+<body>
+<main id="play-view" hidden>
+  <canvas id="board"></canvas>
+  <div id="overlay" class="overlay" hidden>
+    <div id="overlay-card" class="overlay-card"></div>
+  </div>
+</main>
+
+<main id="test-view" hidden>
+  <h1>Snake checks</h1>
+  <ul id="test-list"></ul>
+  <p id="test-summary" class="summary"></p>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var BOARD_SIZE = 20;
+  var TICK_MS = 125;
+
+  var COLORS = {
+    page: "#070b10",
+    board: "#0d1520",
+    edge: "#1b2a3a",
+    snake: "#2fbf71",
+    head: "#8ef0b4",
+    eye: "#07110b",
+    apple: "#ef4444"
+  };
+
+  // The simulation: one pure function, no I/O, no clock, no DOM.
+  // State shape: { status, snake, direction, apple, score }
+  function step(state, turn) {
+    if (state.status === "idle") {
+      if (!turn) return state;
+
+      // The first direction key starts the Run. The body trails behind the
+      // Head in the chosen direction so any starting Turn is legal.
+      var startHead = state.snake[0];
+      var startSnake = state.snake.map(function (_, index) {
+        return {
+          x: startHead.x - turn.x * index,
+          y: startHead.y - turn.y * index
+        };
+      });
+
+      return {
+        status: "running",
+        snake: startSnake,
+        direction: turn,
+        apple: state.apple,
+        score: state.score
+      };
+    }
+
+    if (state.status !== "running") return state;
+
+    var applied = isTurn(state.direction, turn) ? turn : state.direction;
+    var head = state.snake[0];
+    var nextHead = {
+      x: head.x + applied.x,
+      y: head.y + applied.y
+    };
+
+    var hitWall =
+      nextHead.x < 0 || nextHead.x >= BOARD_SIZE ||
+      nextHead.y < 0 || nextHead.y >= BOARD_SIZE;
+
+    if (hitWall) {
+      return {
+        status: "game-over",
+        snake: state.snake,
+        direction: applied,
+        apple: state.apple,
+        score: state.score
+      };
+    }
+
+    var snake = [nextHead].concat(state.snake.slice(0, -1));
+
+    return {
+      status: state.status,
+      snake: snake,
+      direction: applied,
+      apple: state.apple,
+      score: state.score
+    };
+  }
+
+  function isTurn(direction, turn) {
+    if (!turn) return false;
+    if (Math.abs(turn.x) + Math.abs(turn.y) !== 1) return false;
+    return direction.x * turn.x + direction.y * turn.y === 0;
+  }
+
+  function initialState() {
+    return {
+      status: "idle",
+      snake: [
+        { x: 10, y: 10 },
+        { x: 9, y: 10 },
+        { x: 8, y: 10 }
+      ],
+      direction: { x: 1, y: 0 },
+      apple: null,
+      score: 0
+    };
+  }
+
+  // ---------- in-page check harness (?test=1) ----------
+
+  function runningState(overrides) {
+    var base = {
+      status: "running",
+      snake: [
+        { x: 5, y: 5 },
+        { x: 4, y: 5 },
+        { x: 3, y: 5 }
+      ],
+      direction: { x: 1, y: 0 },
+      apple: null,
+      score: 0
+    };
+    if (overrides) {
+      for (var key in overrides) {
+        if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+          base[key] = overrides[key];
+        }
+      }
+    }
+    return base;
+  }
+
+  function checkOneCellPerTick() {
+    var next = step(runningState(), null);
+    return next.status === "running" &&
+      next.snake.length === 3 &&
+      next.snake[0].x === 6 && next.snake[0].y === 5 &&
+      next.snake[1].x === 5 && next.snake[1].y === 5;
+  }
+
+  function checkTurnAppliedNextTick() {
+    var next = step(runningState(), { x: 0, y: -1 });
+    return next.snake[0].x === 5 && next.snake[0].y === 4 &&
+      next.direction.x === 0 && next.direction.y === -1;
+  }
+
+  function checkReversalDropped() {
+    var next = step(runningState(), { x: -1, y: 0 });
+    return next.snake[0].x === 6 && next.snake[0].y === 5 &&
+      next.direction.x === 1 && next.direction.y === 0;
+  }
+
+  function checkWallGameOver() {
+    var wallState = runningState({
+      snake: [
+        { x: 19, y: 10 },
+        { x: 18, y: 10 },
+        { x: 17, y: 10 }
+      ],
+      direction: { x: 1, y: 0 }
+    });
+    var next = step(wallState, null);
+    return next.status === "game-over" &&
+      next.snake[0].x === 19 && next.snake[0].y === 10;
+  }
+
+  function runChecks() {
+    var checks = [
+      { name: "Snake advances exactly one cell per Tick", run: checkOneCellPerTick },
+      { name: "A queued Turn is applied on the next Tick", run: checkTurnAppliedNextTick },
+      { name: "A reversal is dropped", run: checkReversalDropped },
+      { name: "Hitting a Board edge ends the Run with Game Over", run: checkWallGameOver }
+    ];
+
+    var list = document.getElementById("test-list");
+    var summary = document.getElementById("test-summary");
+    var passed = 0;
+
+    checks.forEach(function (check) {
+      var pass = false;
+      var error = "";
+      try {
+        pass = check.run();
+      } catch (err) {
+        error = String(err);
+      }
+      if (pass) passed++;
+
+      var item = document.createElement("li");
+      item.className = pass ? "pass" : "fail";
+      item.textContent = (pass ? "PASS" : "FAIL") + " — " + check.name +
+        (error ? " (" + error + ")" : "");
+      list.appendChild(item);
+    });
+
+    summary.className = "summary " + (passed === checks.length ? "pass" : "fail");
+    summary.textContent = passed + " of " + checks.length + " assertions passed.";
+    document.title = passed + "/" + checks.length + " Snake checks passed";
+  }
+
+  // ---------- rendering ----------
+
+  var canvas = document.getElementById("board");
+  var ctx = canvas.getContext("2d");
+  var layout = { cell: 0, size: 0, offsetX: 0, offsetY: 0 };
+
+  function layoutBoard() {
+    var dpr = window.devicePixelRatio || 1;
+    var cssW = window.innerWidth;
+    var cssH = window.innerHeight;
+
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    canvas.style.width = cssW + "px";
+    canvas.style.height = cssH + "px";
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+
+    var cell = Math.max(1, Math.floor(Math.min(cssW, cssH) / BOARD_SIZE));
+    var size = cell * BOARD_SIZE;
+    layout = {
+      cell: cell,
+      size: size,
+      offsetX: Math.floor((cssW - size) / 2),
+      offsetY: Math.floor((cssH - size) / 2)
+    };
+  }
+
+  function drawCell(cellPosition, color) {
+    if (!cellPosition) return;
+    var cell = layout.cell;
+    ctx.fillStyle = color;
+    ctx.fillRect(
+      layout.offsetX + cellPosition.x * cell,
+      layout.offsetY + cellPosition.y * cell,
+      cell,
+      cell
+    );
+  }
+
+  function drawHead(head, direction) {
+    var cell = layout.cell;
+    var x = layout.offsetX + head.x * cell;
+    var y = layout.offsetY + head.y * cell;
+
+    ctx.fillStyle = COLORS.head;
+    ctx.fillRect(x, y, cell, cell);
+
+    var eyeSize = Math.max(1, Math.floor(cell * 0.18));
+    var pad = Math.max(1, Math.floor(cell * 0.2));
+    var forward = cell / 2 - pad - eyeSize / 2;
+    var spread = cell / 4;
+    var cx = x + cell / 2;
+    var cy = y + cell / 2;
+    var perpX = -direction.y;
+    var perpY = direction.x;
+
+    var eyeOneX = cx + direction.x * forward + perpX * spread - eyeSize / 2;
+    var eyeOneY = cy + direction.y * forward + perpY * spread - eyeSize / 2;
+    var eyeTwoX = cx + direction.x * forward - perpX * spread - eyeSize / 2;
+    var eyeTwoY = cy + direction.y * forward - perpY * spread - eyeSize / 2;
+
+    ctx.fillStyle = COLORS.eye;
+    ctx.fillRect(Math.round(eyeOneX), Math.round(eyeOneY), eyeSize, eyeSize);
+    ctx.fillRect(Math.round(eyeTwoX), Math.round(eyeTwoY), eyeSize, eyeSize);
+  }
+
+  function render(state) {
+    var cssW = window.innerWidth;
+    var cssH = window.innerHeight;
+
+    ctx.fillStyle = COLORS.page;
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    ctx.fillStyle = COLORS.board;
+    ctx.fillRect(layout.offsetX, layout.offsetY, layout.size, layout.size);
+
+    ctx.strokeStyle = COLORS.edge;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      layout.offsetX + 0.5,
+      layout.offsetY + 0.5,
+      layout.size - 1,
+      layout.size - 1
+    );
+
+    if (state.apple) drawCell(state.apple, COLORS.apple);
+
+    for (var i = state.snake.length - 1; i >= 1; i--) {
+      drawCell(state.snake[i], COLORS.snake);
+    }
+    if (state.snake.length > 0) {
+      drawHead(state.snake[0], state.direction);
+    }
+  }
+
+  // ---------- play view ----------
+
+  var state = initialState();
+  var pendingTurn = null;
+  var timer = null;
+  var isTestMode = new URLSearchParams(window.location.search).get("test") === "1";
+
+  function syncOverlay() {
+    var overlay = document.getElementById("overlay");
+    var card = document.getElementById("overlay-card");
+
+    if (state.status === "idle") {
+      overlay.hidden = false;
+      card.innerHTML =
+        "<h1>Snake</h1>" +
+        "<p>Arrows or WASD steer the Snake.</p>" +
+        "<p>The Snake moves one cell per Tick.</p>" +
+        "<p class=\"start\">Press a direction key to start the Run.</p>" +
+        "<p class=\"hint\">R restarts after Game Over.</p>";
+    } else if (state.status === "game-over") {
+      overlay.hidden = false;
+      card.innerHTML =
+        "<h1>Game Over</h1>" +
+        "<p class=\"final\">Score: " + state.score + "</p>" +
+        "<p class=\"start\">Press R to start a new Run.</p>";
+    } else {
+      overlay.hidden = true;
+      card.innerHTML = "";
+    }
+  }
+
+  function stopLoop() {
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  function startLoop() {
+    if (timer !== null) return;
+    timer = setInterval(function () {
+      state = step(state, pendingTurn);
+      pendingTurn = null;
+      render(state);
+      syncOverlay();
+      if (state.status !== "running") stopLoop();
+    }, TICK_MS);
+  }
+
+  function startFreshRun() {
+    state = initialState();
+    state.status = "running";
+    pendingTurn = null;
+    render(state);
+    syncOverlay();
+    startLoop();
+  }
+
+  var KEY_TURNS = {
+    ArrowUp: { x: 0, y: -1 },
+    w: { x: 0, y: -1 },
+    W: { x: 0, y: -1 },
+    ArrowDown: { x: 0, y: 1 },
+    s: { x: 0, y: 1 },
+    S: { x: 0, y: 1 },
+    ArrowLeft: { x: -1, y: 0 },
+    a: { x: -1, y: 0 },
+    A: { x: -1, y: 0 },
+    ArrowRight: { x: 1, y: 0 },
+    d: { x: 1, y: 0 },
+    D: { x: 1, y: 0 }
+  };
+
+  function onKeyDown(event) {
+    var turn = KEY_TURNS[event.key];
+
+    if (turn) {
+      event.preventDefault();
+
+      if (state.status === "idle") {
+        state = step(state, turn);
+        pendingTurn = null;
+        if (state.status === "running") {
+          render(state);
+          syncOverlay();
+          startLoop();
+        }
+        return;
+      }
+
+      if (state.status === "running" && pendingTurn === null && isTurn(state.direction, turn)) {
+        pendingTurn = turn;
+      }
+      return;
+    }
+
+    if ((event.key === "r" || event.key === "R") && state.status === "game-over") {
+      event.preventDefault();
+      startFreshRun();
+    }
+  }
+
+  function boot() {
+    if (isTestMode) {
+      document.getElementById("play-view").hidden = true;
+      document.getElementById("test-view").hidden = false;
+      runChecks();
+      return;
+    }
+
+    document.getElementById("test-view").hidden = true;
+    document.getElementById("play-view").hidden = false;
+
+    layoutBoard();
+    render(state);
+    syncOverlay();
+
+    window.addEventListener("resize", function () {
+      layoutBoard();
+      render(state);
+    });
+    window.addEventListener("keydown", onKeyDown);
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>
