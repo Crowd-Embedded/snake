@@ -264,13 +264,26 @@
     var snake = eating
       ? [nextHead].concat(state.snake)
       : [nextHead].concat(state.snake.slice(0, -1));
+    var score = state.score + (eating ? APPLE_SCORE : 0);
+
+    if (isBoardFull(snake)) {
+      // No cell remains for the next Apple, so the Run ends in Won. The Apple
+      // is gone rather than missing, and the last Apple still scores.
+      return {
+        status: "won",
+        snake: snake,
+        direction: applied,
+        apple: null,
+        score: score
+      };
+    }
 
     return {
       status: state.status,
       snake: snake,
       direction: applied,
       apple: eating ? spawnApple(snake) : state.apple,
-      score: state.score + (eating ? APPLE_SCORE : 0)
+      score: score
     };
   }
 
@@ -289,6 +302,10 @@
 
     if (free.length === 0) return null;
     return free[Math.floor(Math.random() * free.length)];
+  }
+
+  function isBoardFull(snake) {
+    return snake.length >= BOARD_SIZE * BOARD_SIZE;
   }
 
   // Pausing is part of the game state: the UI reads `status`, it never tracks
@@ -470,6 +487,72 @@
     return shown;
   }
 
+  // A deterministic Snake that fills the whole Board. The Head is at (0, 0)
+  // and the tail at (0, 1), so moving down enters the cell the tail vacates.
+  function fullBoardSnake() {
+    var cells = [];
+    var x, y;
+
+    for (x = 0; x < BOARD_SIZE; x++) cells.push({ x: x, y: 0 });
+
+    for (y = 1; y < BOARD_SIZE - 1; y++) {
+      if (y % 2 === 1) {
+        for (x = BOARD_SIZE - 1; x >= 1; x--) cells.push({ x: x, y: y });
+      } else {
+        for (x = 1; x < BOARD_SIZE; x++) cells.push({ x: x, y: y });
+      }
+    }
+
+    for (x = BOARD_SIZE - 1; x >= 0; x--) cells.push({ x: x, y: BOARD_SIZE - 1 });
+    for (y = BOARD_SIZE - 2; y >= 1; y--) cells.push({ x: 0, y: y });
+
+    return cells;
+  }
+
+  function checkFullBoardWon() {
+    // A Board with no free cell left: the next Tick ends the Run in Won and
+    // the Apple is gone rather than missing.
+    var fullState = runningState({
+      snake: fullBoardSnake(),
+      direction: { x: 0, y: 1 },
+      apple: null,
+      score: 90
+    });
+    var full = step(fullState, null);
+    if (full.status !== "won" ||
+        full.score !== 90 ||
+        full.apple !== null ||
+        full.snake.length !== BOARD_SIZE * BOARD_SIZE) return false;
+
+    // The last Apple fills the final free cell: the Run is Won after growth,
+    // and eating that Apple still scores.
+    var lastApple = step(runningState({
+      snake: fullBoardSnake().slice(0, -1),
+      direction: { x: 0, y: 1 },
+      apple: { x: 0, y: 1 },
+      score: 90
+    }), null);
+
+    return lastApple.status === "won" &&
+      lastApple.score === 100 &&
+      lastApple.apple === null &&
+      lastApple.snake.length === BOARD_SIZE * BOARD_SIZE;
+  }
+
+  function checkRestartFromWon() {
+    var won = runningState({ status: "won", score: 90 });
+    if (!canRestart(won.status) || !isRestartKey("R")) return false;
+    if (canRestart("running")) return false;
+
+    var fresh = freshRunState();
+    return fresh.status === "running" &&
+      fresh.score === 0 &&
+      fresh.snake.length === 3 &&
+      fresh.snake[0].x === 10 && fresh.snake[0].y === 10 &&
+      fresh.apple !== null &&
+      !occupiedBy(fresh.snake, fresh.apple);
+  }
+
   function checkPauseToggle() {
     var paused = togglePause(runningState());
     var resumed = togglePause(paused);
@@ -517,7 +600,9 @@
       { name: "Entering the tail's cell on an Apple Tick ends the Run with Game Over", run: checkTailCellFatalOnAppleTick },
       { name: "The current Score is visible during a Run", run: checkScoreVisibleDuringRun },
       { name: "Space or P pauses a Running game and resumes a Paused one", run: checkPauseToggle },
-      { name: "Pausing freezes the Snake, Apple and Score", run: checkPauseFreezesState }
+      { name: "Pausing freezes the Snake, Apple and Score", run: checkPauseFreezesState },
+      { name: "Filling the Board ends the Run with Won", run: checkFullBoardWon },
+      { name: "R from Won starts a fresh Run", run: checkRestartFromWon }
     ];
 
     var list = document.getElementById("test-list");
@@ -672,11 +757,18 @@
         "<p>Arrows or WASD steer the Snake.</p>" +
         "<p>The Snake moves one cell per Tick.</p>" +
         "<p class=\"start\">Press a direction key to start the Run.</p>" +
-        "<p class=\"hint\">R restarts after Game Over.</p>";
+        "<p class=\"hint\">R restarts after the Run ends.</p>";
     } else if (state.status === "game-over") {
       overlay.hidden = false;
       card.innerHTML =
         "<h1>Game Over</h1>" +
+        "<p class=\"final\">Score: " + state.score + "</p>" +
+        "<p class=\"start\">Press R to start a new Run.</p>";
+    } else if (state.status === "won") {
+      overlay.hidden = false;
+      card.innerHTML =
+        "<h1>Won</h1>" +
+        "<p>The Snake filled the Board.</p>" +
         "<p class=\"final\">Score: " + state.score + "</p>" +
         "<p class=\"start\">Press R to start a new Run.</p>";
     } else if (state.status === "paused") {
@@ -714,6 +806,11 @@
     }, TICK_MS);
   }
 
+  function freshRunState() {
+    // A fresh Run begins on its first Tick, so the Apple is placed at once.
+    return step(initialState(), { x: 1, y: 0 });
+  }
+
   function pauseRun() {
     if (state.status !== "running") return;
     state = togglePause(state);
@@ -740,11 +837,19 @@
   }
 
   function startFreshRun() {
-    state = step(initialState(), { x: 1, y: 0 });
+    state = freshRunState();
     pendingTurn = null;
     render(state);
     syncOverlay();
     startLoop();
+  }
+
+  function isRestartKey(key) {
+    return key === "r" || key === "R";
+  }
+
+  function canRestart(status) {
+    return status === "game-over" || status === "won";
   }
 
   var KEY_TURNS = {
@@ -791,7 +896,7 @@
       return;
     }
 
-    if ((event.key === "r" || event.key === "R") && state.status === "game-over") {
+    if (isRestartKey(event.key) && canRestart(state.status)) {
       event.preventDefault();
       startFreshRun();
     }
