@@ -228,6 +228,21 @@
     };
   }
 
+  // Pausing is part of the game state: the UI reads `status`, it never tracks
+  // its own booleans. Only a Running Run can be paused and only a Paused Run
+  // can be resumed; anything else is left untouched.
+  function togglePause(state) {
+    if (state.status !== "running" && state.status !== "paused") return state;
+
+    return {
+      status: state.status === "running" ? "paused" : "running",
+      snake: state.snake,
+      direction: state.direction,
+      apple: state.apple,
+      score: state.score
+    };
+  }
+
   function isTurn(direction, turn) {
     if (!turn) return false;
     if (Math.abs(turn.x) + Math.abs(turn.y) !== 1) return false;
@@ -306,12 +321,47 @@
       next.snake[0].x === 19 && next.snake[0].y === 10;
   }
 
+  function checkPauseToggle() {
+    var paused = togglePause(runningState());
+    var resumed = togglePause(paused);
+    var fromGameOver = togglePause(runningState({ status: "game-over" }));
+
+    return paused.status === "paused" &&
+      resumed.status === "running" &&
+      resumed.snake.length === 3 &&
+      resumed.snake[0].x === 5 && resumed.snake[0].y === 5 &&
+      resumed.score === 0 &&
+      fromGameOver.status === "game-over";
+  }
+
+  function checkPauseFreezesState() {
+    var paused = togglePause(runningState({
+      apple: { x: 12, y: 5 },
+      score: 30
+    }));
+    var afterTick = step(paused, null);
+    var afterTurn = step(paused, { x: 0, y: -1 });
+
+    return paused.status === "paused" &&
+      sameState(afterTick, paused) &&
+      sameState(afterTurn, paused) &&
+      afterTick.snake[0].x === 5 && afterTick.snake[0].y === 5 &&
+      afterTick.apple.x === 12 && afterTick.apple.y === 5 &&
+      afterTick.score === 30;
+  }
+
+  function sameState(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
   function runChecks() {
     var checks = [
       { name: "Snake advances exactly one cell per Tick", run: checkOneCellPerTick },
       { name: "A queued Turn is applied on the next Tick", run: checkTurnAppliedNextTick },
       { name: "A reversal is dropped", run: checkReversalDropped },
-      { name: "Hitting a Board edge ends the Run with Game Over", run: checkWallGameOver }
+      { name: "Hitting a Board edge ends the Run with Game Over", run: checkWallGameOver },
+      { name: "Space or P pauses a Running game and resumes a Paused one", run: checkPauseToggle },
+      { name: "Pausing freezes the Snake, Apple and Score", run: checkPauseFreezesState }
     ];
 
     var list = document.getElementById("test-list");
@@ -462,6 +512,12 @@
         "<h1>Game Over</h1>" +
         "<p class=\"final\">Score: " + state.score + "</p>" +
         "<p class=\"start\">Press R to start a new Run.</p>";
+    } else if (state.status === "paused") {
+      overlay.hidden = false;
+      card.innerHTML =
+        "<h1>Paused</h1>" +
+        "<p class=\"final\">Score: " + state.score + "</p>" +
+        "<p class=\"start\">Press Space or P to resume the Run.</p>";
     } else {
       overlay.hidden = true;
       card.innerHTML = "";
@@ -478,12 +534,42 @@
   function startLoop() {
     if (timer !== null) return;
     timer = setInterval(function () {
+      // A paused Run never advances: the loop must not exist while Paused.
+      if (state.status !== "running") {
+        stopLoop();
+        return;
+      }
       state = step(state, pendingTurn);
       pendingTurn = null;
       render(state);
       syncOverlay();
       if (state.status !== "running") stopLoop();
     }, TICK_MS);
+  }
+
+  function pauseRun() {
+    if (state.status !== "running") return;
+    state = togglePause(state);
+    pendingTurn = null;
+    stopLoop();
+    render(state);
+    syncOverlay();
+  }
+
+  function resumeRun() {
+    if (state.status !== "paused") return;
+    state = togglePause(state);
+    render(state);
+    syncOverlay();
+    startLoop();
+  }
+
+  function togglePauseRun() {
+    if (state.status === "running") {
+      pauseRun();
+    } else if (state.status === "paused") {
+      resumeRun();
+    }
   }
 
   function startFreshRun() {
@@ -512,6 +598,12 @@
 
   function onKeyDown(event) {
     var turn = KEY_TURNS[event.key];
+
+    if (event.key === " " || event.key === "Spacebar" || event.key === "p" || event.key === "P") {
+      event.preventDefault();
+      togglePauseRun();
+      return;
+    }
 
     if (turn) {
       event.preventDefault();
@@ -559,6 +651,13 @@
       render(state);
     });
     window.addEventListener("keydown", onKeyDown);
+
+    // Backgrounding must never cost a Run. Returning focus does not resume:
+    // resuming stays a deliberate key press.
+    window.addEventListener("blur", pauseRun);
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) pauseRun();
+    });
   }
 
   boot();
