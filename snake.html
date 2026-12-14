@@ -161,7 +161,10 @@
 <body>
 <main id="play-view" hidden>
   <canvas id="board"></canvas>
-  <div id="hud" hidden><span>Score</span> <strong id="score">0</strong></div>
+  <div id="hud" hidden>
+    <span>Score <strong id="score">0</strong></span>
+    <span>Best <strong id="hud-best">0</strong></span>
+  </div>
   <div id="overlay" class="overlay" hidden>
     <div id="overlay-card" class="overlay-card"></div>
   </div>
@@ -343,6 +346,39 @@
     };
   }
 
+  // ---------- best Score (persistence, outside the simulation state) ----------
+
+  var BEST_SCORE_KEY = "snake.bestScore";
+
+  function createBestScoreStore(storage) {
+    var best = 0;
+
+    try {
+      var stored = parseInt(storage ? storage.getItem(BEST_SCORE_KEY) : "", 10);
+      if (isFinite(stored) && stored > best) best = stored;
+    } catch (err) {
+      best = 0;
+    }
+
+    return {
+      get: function () {
+        return best;
+      },
+      // Writes only when a Run beats the best Score; a Run that fails to beat
+      // it leaves the stored value untouched.
+      record: function (score) {
+        if (!(score > best)) return false;
+        best = score;
+        try {
+          if (storage) storage.setItem(BEST_SCORE_KEY, String(best));
+        } catch (err) {
+          // Storage can refuse (quota, privacy mode); the Run still counts.
+        }
+        return true;
+      }
+    };
+  }
+
   // ---------- in-page check harness (?test=1) ----------
 
   function runningState(overrides) {
@@ -385,6 +421,89 @@
     var next = step(runningState(), { x: -1, y: 0 });
     return next.snake[0].x === 6 && next.snake[0].y === 5 &&
       next.direction.x === 1 && next.direction.y === 0;
+  }
+
+  // A deterministic stand-in for localStorage, so the checks never touch the
+  // real best Score.
+  function memoryStorage() {
+    var data = {};
+    return {
+      getItem: function (key) {
+        return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
+      },
+      setItem: function (key, value) {
+        data[key] = String(value);
+      }
+    };
+  }
+
+  function checkFirstVisitBestScore() {
+    var store = createBestScoreStore(memoryStorage());
+    return store.get() === 0;
+  }
+
+  function checkBeatingBestScoreRaisesIt() {
+    var store = createBestScoreStore(memoryStorage());
+    store.record(30);
+    return store.get() === 30;
+  }
+
+  function checkFailingToBeatBestScoreLeavesIt() {
+    var storage = memoryStorage();
+    storage.setItem(BEST_SCORE_KEY, "30");
+    var store = createBestScoreStore(storage);
+    store.record(20);
+    var afterLower = store.get();
+    store.record(30);
+    return afterLower === 30 && store.get() === 30;
+  }
+
+  function checkBestScoreSurvivesReload() {
+    var storage = memoryStorage();
+    createBestScoreStore(storage).record(40);
+    return createBestScoreStore(storage).get() === 40;
+  }
+
+  // Runs fn with the real localStorage replaced by a tripwire, so any storage
+  // access is counted instead of reaching the browser.
+  function countStorageAccesses(fn) {
+    var touches = 0;
+    var original = Object.getOwnPropertyDescriptor(window, "localStorage");
+
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get: function () {
+        touches++;
+        throw new Error("storage accessed");
+      }
+    });
+
+    try {
+      fn();
+    } finally {
+      if (original) {
+        Object.defineProperty(window, "localStorage", original);
+      } else {
+        delete window.localStorage;
+      }
+    }
+
+    return touches;
+  }
+
+  function checkSimulationIgnoresStorage() {
+    var next = null;
+    var touches = countStorageAccesses(function () {
+      var state = runningState();
+      for (var i = 0; i < 5; i++) state = step(state, null);
+      next = step(state, { x: 0, y: 1 });
+    });
+
+    return touches === 0 &&
+      next.status === "running" &&
+      next.snake[0].x === 10 && next.snake[0].y === 6 &&
+      next.bestScore === undefined &&
+      initialState().bestScore === undefined;
   }
 
   function checkWallGameOver() {
@@ -602,7 +721,12 @@
       { name: "Space or P pauses a Running game and resumes a Paused one", run: checkPauseToggle },
       { name: "Pausing freezes the Snake, Apple and Score", run: checkPauseFreezesState },
       { name: "Filling the Board ends the Run with Won", run: checkFullBoardWon },
-      { name: "R from Won starts a fresh Run", run: checkRestartFromWon }
+      { name: "R from Won starts a fresh Run", run: checkRestartFromWon },
+      { name: "A first-ever visit shows a best Score of 0", run: checkFirstVisitBestScore },
+      { name: "A Run that beats the best Score raises it", run: checkBeatingBestScoreRaisesIt },
+      { name: "A Run that does not beat the best Score leaves it unchanged", run: checkFailingToBeatBestScoreLeavesIt },
+      { name: "The best Score survives a reload", run: checkBestScoreSurvivesReload },
+      { name: "The simulation neither reads nor writes storage", run: checkSimulationIgnoresStorage }
     ];
 
     var list = document.getElementById("test-list");
@@ -741,14 +865,31 @@
   var state = initialState();
   var pendingTurn = null;
   var timer = null;
+  var bestScore = null;
   var isTestMode = new URLSearchParams(window.location.search).get("test") === "1";
+
+  function browserStorage() {
+    try {
+      return window.localStorage;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function updateHud() {
+    document.getElementById("score").textContent = String(state.score);
+    document.getElementById("hud-best").textContent = String(bestScore.get());
+    // The HUD carries the live readout while a Run is in play. The end cards
+    // and the idle screen repeat those numbers, so it steps aside for them.
+    document.getElementById("hud").hidden =
+      state.status === "idle" || state.status === "game-over" || state.status === "won";
+  }
 
   function syncOverlay() {
     var overlay = document.getElementById("overlay");
     var card = document.getElementById("overlay-card");
 
-    document.getElementById("hud").hidden =
-      state.status === "idle" || state.status === "game-over";
+    updateHud();
 
     if (state.status === "idle") {
       overlay.hidden = false;
@@ -763,6 +904,7 @@
       card.innerHTML =
         "<h1>Game Over</h1>" +
         "<p class=\"final\">Score: " + state.score + "</p>" +
+        "<p class=\"final\">Best: " + bestScore.get() + "</p>" +
         "<p class=\"start\">Press R to start a new Run.</p>";
     } else if (state.status === "won") {
       overlay.hidden = false;
@@ -770,6 +912,7 @@
         "<h1>Won</h1>" +
         "<p>The Snake filled the Board.</p>" +
         "<p class=\"final\">Score: " + state.score + "</p>" +
+        "<p class=\"final\">Best: " + bestScore.get() + "</p>" +
         "<p class=\"start\">Press R to start a new Run.</p>";
     } else if (state.status === "paused") {
       overlay.hidden = false;
@@ -800,6 +943,10 @@
       }
       state = step(state, pendingTurn);
       pendingTurn = null;
+      // A Run's Score is final only when it ends; a winning Apple still counts.
+      if (state.status === "game-over" || state.status === "won") {
+        bestScore.record(state.score);
+      }
       render(state);
       syncOverlay();
       if (state.status !== "running") stopLoop();
@@ -913,6 +1060,7 @@
     document.getElementById("test-view").hidden = true;
     document.getElementById("play-view").hidden = false;
 
+    bestScore = createBestScoreStore(browserStorage());
     layoutBoard();
     render(state);
     syncOverlay();
