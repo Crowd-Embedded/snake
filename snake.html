@@ -44,6 +44,26 @@
     height: 100%;
   }
 
+  #hud {
+    position: absolute;
+    top: 14px;
+    left: 18px;
+    display: flex;
+    gap: 0.5rem;
+    align-items: baseline;
+    font-size: 0.95rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+    pointer-events: none;
+  }
+
+  #hud strong {
+    font-size: 1.5rem;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+
   .overlay {
     position: absolute;
     inset: 0;
@@ -141,6 +161,7 @@
 <body>
 <main id="play-view" hidden>
   <canvas id="board"></canvas>
+  <div id="hud" hidden><span>Score</span> <strong id="score">0</strong></div>
   <div id="overlay" class="overlay" hidden>
     <div id="overlay-card" class="overlay-card"></div>
   </div>
@@ -158,6 +179,7 @@
 
   var BOARD_SIZE = 20;
   var TICK_MS = 125;
+  var APPLE_SCORE = 10;
 
   var COLORS = {
     page: "#070b10",
@@ -189,7 +211,7 @@
         status: "running",
         snake: startSnake,
         direction: turn,
-        apple: state.apple,
+        apple: state.apple || spawnApple(startSnake),
         score: state.score
       };
     }
@@ -217,15 +239,56 @@
       };
     }
 
-    var snake = [nextHead].concat(state.snake.slice(0, -1));
+    var eating = state.apple !== null &&
+      state.apple.x === nextHead.x && state.apple.y === nextHead.y;
+
+    // Segments still occupied once the Head arrives. On a normal Tick the tail
+    // leaves, so its cell is legal; on an Apple Tick the tail stays, so it is not.
+    var body = eating ? state.snake : state.snake.slice(0, -1);
+    var hitSelf = body.some(function (segment) {
+      return segment.x === nextHead.x && segment.y === nextHead.y;
+    });
+
+    if (hitSelf) {
+      return {
+        status: "game-over",
+        snake: state.snake,
+        direction: applied,
+        apple: state.apple,
+        score: state.score
+      };
+    }
+
+    // Growth is the tail staying put on an Apple Tick. On a normal Tick the
+    // tail vacates its cell.
+    var snake = eating
+      ? [nextHead].concat(state.snake)
+      : [nextHead].concat(state.snake.slice(0, -1));
 
     return {
       status: state.status,
       snake: snake,
       direction: applied,
-      apple: state.apple,
-      score: state.score
+      apple: eating ? spawnApple(snake) : state.apple,
+      score: state.score + (eating ? APPLE_SCORE : 0)
     };
+  }
+
+  function spawnApple(snake) {
+    var occupied = {};
+    snake.forEach(function (segment) {
+      occupied[segment.x + "," + segment.y] = true;
+    });
+
+    var free = [];
+    for (var y = 0; y < BOARD_SIZE; y++) {
+      for (var x = 0; x < BOARD_SIZE; x++) {
+        if (!occupied[x + "," + y]) free.push({ x: x, y: y });
+      }
+    }
+
+    if (free.length === 0) return null;
+    return free[Math.floor(Math.random() * free.length)];
   }
 
   // Pausing is part of the game state: the UI reads `status`, it never tracks
@@ -321,6 +384,92 @@
       next.snake[0].x === 19 && next.snake[0].y === 10;
   }
 
+  function occupiedBy(snake, cell) {
+    return snake.some(function (segment) {
+      return segment.x === cell.x && segment.y === cell.y;
+    });
+  }
+
+  function checkAppleGrowsAndScores() {
+    var next = step(runningState({ apple: { x: 6, y: 5 } }), null);
+    return next.status === "running" &&
+      next.snake.length === 4 &&
+      next.snake[0].x === 6 && next.snake[0].y === 5 &&
+      next.snake[3].x === 3 && next.snake[3].y === 5 &&
+      next.score === 10;
+  }
+
+  function checkAppleRespawnsImmediately() {
+    var next = step(runningState({ apple: { x: 6, y: 5 } }), null);
+    return next.apple !== null &&
+      !occupiedBy(next.snake, next.apple);
+  }
+
+  function checkAppleNeverSpawnsOnSnake() {
+    var started = step(initialState(), { x: 1, y: 0 });
+    if (started.status !== "running" || started.apple === null) return false;
+    if (occupiedBy(started.snake, started.apple)) return false;
+
+    var afterEating = step(runningState({ apple: { x: 6, y: 5 } }), null);
+    return afterEating.apple !== null &&
+      !occupiedBy(afterEating.snake, afterEating.apple);
+  }
+
+  function checkSelfCollisionGameOver() {
+    var curled = runningState({
+      snake: [
+        { x: 5, y: 5 },
+        { x: 6, y: 5 },
+        { x: 6, y: 6 },
+        { x: 5, y: 6 },
+        { x: 4, y: 6 }
+      ],
+      direction: { x: 1, y: 0 },
+      apple: { x: 0, y: 0 }
+    });
+    var next = step(curled, null);
+    return next.status === "game-over" &&
+      next.snake[0].x === 5 && next.snake[0].y === 5 &&
+      next.score === 0;
+  }
+
+  function tailVacatingState(apple) {
+    return runningState({
+      snake: [
+        { x: 5, y: 5 },
+        { x: 4, y: 5 },
+        { x: 4, y: 6 },
+        { x: 5, y: 6 }
+      ],
+      direction: { x: 0, y: 1 },
+      apple: apple
+    });
+  }
+
+  function checkTailVacatingCellLegal() {
+    var next = step(tailVacatingState({ x: 0, y: 0 }), null);
+    return next.status === "running" &&
+      next.snake.length === 4 &&
+      next.snake[0].x === 5 && next.snake[0].y === 6 &&
+      next.snake[1].x === 5 && next.snake[1].y === 5 &&
+      next.snake[3].x === 4 && next.snake[3].y === 6;
+  }
+
+  function checkTailCellFatalOnAppleTick() {
+    var next = step(tailVacatingState({ x: 5, y: 6 }), null);
+    return next.status === "game-over" &&
+      next.snake[0].x === 5 && next.snake[0].y === 5;
+  }
+
+  function checkScoreVisibleDuringRun() {
+    var readout = document.getElementById("score");
+    if (!readout) return false;
+    renderScore({ score: 30 });
+    var shown = readout.textContent === "30";
+    renderScore({ score: 0 });
+    return shown;
+  }
+
   function checkPauseToggle() {
     var paused = togglePause(runningState());
     var resumed = togglePause(paused);
@@ -360,6 +509,13 @@
       { name: "A queued Turn is applied on the next Tick", run: checkTurnAppliedNextTick },
       { name: "A reversal is dropped", run: checkReversalDropped },
       { name: "Hitting a Board edge ends the Run with Game Over", run: checkWallGameOver },
+      { name: "Eating an Apple grows the Snake by one Segment and adds 10 to the Score", run: checkAppleGrowsAndScores },
+      { name: "The next Apple appears the moment one is eaten", run: checkAppleRespawnsImmediately },
+      { name: "An Apple never appears under the Snake", run: checkAppleNeverSpawnsOnSnake },
+      { name: "Moving the Head into a Segment ends the Run with Game Over", run: checkSelfCollisionGameOver },
+      { name: "Entering the cell the tail vacates is legal on a normal Tick", run: checkTailVacatingCellLegal },
+      { name: "Entering the tail's cell on an Apple Tick ends the Run with Game Over", run: checkTailCellFatalOnAppleTick },
+      { name: "The current Score is visible during a Run", run: checkScoreVisibleDuringRun },
       { name: "Space or P pauses a Running game and resumes a Paused one", run: checkPauseToggle },
       { name: "Pausing freezes the Snake, Apple and Score", run: checkPauseFreezesState }
     ];
@@ -417,6 +573,12 @@
       offsetX: Math.floor((cssW - size) / 2),
       offsetY: Math.floor((cssH - size) / 2)
     };
+  }
+
+  var scoreReadout = document.getElementById("score");
+
+  function renderScore(state) {
+    scoreReadout.textContent = String(state.score);
   }
 
   function drawCell(cellPosition, color) {
@@ -485,6 +647,8 @@
     if (state.snake.length > 0) {
       drawHead(state.snake[0], state.direction);
     }
+
+    renderScore(state);
   }
 
   // ---------- play view ----------
@@ -497,6 +661,9 @@
   function syncOverlay() {
     var overlay = document.getElementById("overlay");
     var card = document.getElementById("overlay-card");
+
+    document.getElementById("hud").hidden =
+      state.status === "idle" || state.status === "game-over";
 
     if (state.status === "idle") {
       overlay.hidden = false;
@@ -573,8 +740,7 @@
   }
 
   function startFreshRun() {
-    state = initialState();
-    state.status = "running";
+    state = step(initialState(), { x: 1, y: 0 });
     pendingTurn = null;
     render(state);
     syncOverlay();
