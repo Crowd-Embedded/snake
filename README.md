@@ -29,3 +29,15 @@ Add `?test=1` to the URL to replace the **Board** with the in-page check list:
     file:///path/to/snake.html?test=1
 
 Each assertion is listed as pass or fail, followed by a summary count. The browser is the only test runner; there is no toolchain to install.
+
+## Verification
+
+Captured from the final `snake.html` in Chrome:
+
+| Idle | A live **Run** |
+| --- | --- |
+| ![The Idle screen](docs/screenshots/idle.png) | ![A live Run](docs/screenshots/run.png) |
+
+![All 27 checks passing in the browser](docs/screenshots/checks.png)
+
+The last shot is `snake.html?test=1`: every assertion is listed as pass or fail, followed by the summary count.

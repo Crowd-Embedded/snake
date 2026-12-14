@@ -194,14 +194,16 @@
     apple: "#ef4444"
   };
 
-  // The simulation: one pure function, no I/O, no clock, no DOM.
+  // The simulation: a single pure transition. Nothing here reads the clock,
+  // the DOM or storage; the only randomness is Apple spawning.
   // State shape: { status, snake, direction, apple, score }
-  function step(state, turn) {
+  function advanceTick(state, turn) {
     if (state.status === "idle") {
       if (!turn) return state;
 
-      // The first direction key starts the Run. The body trails behind the
-      // Head in the chosen direction so any starting Turn is legal.
+      // The first direction key starts the Run. The rest of the Segment chain
+      // trails behind the Head in the chosen direction, so any starting Turn
+      // is legal.
       var startHead = state.snake[0];
       var startSnake = state.snake.map(function (_, index) {
         return {
@@ -228,38 +230,25 @@
       y: head.y + applied.y
     };
 
-    var hitWall =
+    var hitBoardEdge =
       nextHead.x < 0 || nextHead.x >= BOARD_SIZE ||
       nextHead.y < 0 || nextHead.y >= BOARD_SIZE;
 
-    if (hitWall) {
-      return {
-        status: "game-over",
-        snake: state.snake,
-        direction: applied,
-        apple: state.apple,
-        score: state.score
-      };
+    if (hitBoardEdge) {
+      return endedRun("game-over", state.snake, applied, state.apple, state.score);
     }
 
-    var eating = state.apple !== null &&
-      state.apple.x === nextHead.x && state.apple.y === nextHead.y;
+    var eating = state.apple !== null && sameCell(state.apple, nextHead);
 
     // Segments still occupied once the Head arrives. On a normal Tick the tail
     // leaves, so its cell is legal; on an Apple Tick the tail stays, so it is not.
-    var body = eating ? state.snake : state.snake.slice(0, -1);
-    var hitSelf = body.some(function (segment) {
-      return segment.x === nextHead.x && segment.y === nextHead.y;
+    var occupiedSegments = eating ? state.snake : state.snake.slice(0, -1);
+    var hitSelf = occupiedSegments.some(function (segment) {
+      return sameCell(segment, nextHead);
     });
 
     if (hitSelf) {
-      return {
-        status: "game-over",
-        snake: state.snake,
-        direction: applied,
-        apple: state.apple,
-        score: state.score
-      };
+      return endedRun("game-over", state.snake, applied, state.apple, state.score);
     }
 
     // Growth is the tail staying put on an Apple Tick. On a normal Tick the
@@ -272,13 +261,7 @@
     if (isBoardFull(snake)) {
       // No cell remains for the next Apple, so the Run ends in Won. The Apple
       // is gone rather than missing, and the last Apple still scores.
-      return {
-        status: "won",
-        snake: snake,
-        direction: applied,
-        apple: null,
-        score: score
-      };
+      return endedRun("won", snake, applied, null, score);
     }
 
     return {
@@ -290,6 +273,20 @@
     };
   }
 
+  // Both ways a Run can end carry the Snake, direction, Apple and Score
+  // forward unchanged; only the status and the Apple differ.
+  function endedRun(status, snake, direction, apple, score) {
+    return {
+      status: status,
+      snake: snake,
+      direction: direction,
+      apple: apple,
+      score: score
+    };
+  }
+
+  // The caller only spawns on a Board with a free cell: filling the Board ends
+  // the Run in Won before a next Apple is placed.
   function spawnApple(snake) {
     var occupied = {};
     snake.forEach(function (segment) {
@@ -303,7 +300,6 @@
       }
     }
 
-    if (free.length === 0) return null;
     return free[Math.floor(Math.random() * free.length)];
   }
 
@@ -311,9 +307,14 @@
     return snake.length >= BOARD_SIZE * BOARD_SIZE;
   }
 
+  function sameCell(a, b) {
+    return a.x === b.x && a.y === b.y;
+  }
+
   // Pausing is part of the simulation state: the UI reads `status`, it never tracks
   // its own booleans. Only a Running Run can be paused and only a Paused Run
-  // can be resumed; anything else is left untouched.
+  // can be resumed; anything else is left untouched and the same state object
+  // is returned, so callers can tell that the toggle did not apply.
   function togglePause(state) {
     if (state.status !== "running" && state.status !== "paused") return state;
 
@@ -330,6 +331,19 @@
     if (!turn) return false;
     if (Math.abs(turn.x) + Math.abs(turn.y) !== 1) return false;
     return direction.x * turn.x + direction.y * turn.y === 0;
+  }
+
+  // A Turn is buffered one deep: the first perpendicular Turn in a Tick is
+  // kept and any later Turn in the same Tick is dropped, so a double-tap
+  // cannot fold the Snake into itself.
+  function queueTurn(pendingTurn, state, turn) {
+    if (pendingTurn !== null) return pendingTurn;
+    if (state.status !== "running") return pendingTurn;
+    return isTurn(state.direction, turn) ? turn : pendingTurn;
+  }
+
+  function isEnded(status) {
+    return status === "game-over" || status === "won";
   }
 
   function initialState() {
@@ -404,7 +418,7 @@
   }
 
   function checkOneCellPerTick() {
-    var next = step(runningState(), null);
+    var next = advanceTick(runningState(), null);
     return next.status === "running" &&
       next.snake.length === 3 &&
       next.snake[0].x === 6 && next.snake[0].y === 5 &&
@@ -412,15 +426,89 @@
   }
 
   function checkTurnAppliedNextTick() {
-    var next = step(runningState(), { x: 0, y: -1 });
+    var next = advanceTick(runningState(), { x: 0, y: -1 });
     return next.snake[0].x === 5 && next.snake[0].y === 4 &&
       next.direction.x === 0 && next.direction.y === -1;
   }
 
   function checkReversalDropped() {
-    var next = step(runningState(), { x: -1, y: 0 });
+    var next = advanceTick(runningState(), { x: -1, y: 0 });
     return next.snake[0].x === 6 && next.snake[0].y === 5 &&
       next.direction.x === 1 && next.direction.y === 0;
+  }
+
+  function checkSecondTurnDroppedInSameTick() {
+    var state = runningState();
+    var first = queueTurn(null, state, { x: 0, y: -1 });
+    var second = queueTurn(first, state, { x: 0, y: 1 });
+    var next = advanceTick(state, second);
+
+    // The first Turn is the one the next Tick applies, even though the second
+    // tap was also perpendicular to the current direction.
+    return first !== null && first.x === 0 && first.y === -1 &&
+      second !== null && second.x === 0 && second.y === -1 &&
+      next.snake[0].x === 5 && next.snake[0].y === 4;
+  }
+
+  function checkPerpendicularTurnQueuedAndReversalNot() {
+    var state = runningState();
+    var perpendicular = queueTurn(null, state, { x: 0, y: 1 });
+    var reversal = queueTurn(null, state, { x: -1, y: 0 });
+    var paused = queueTurn(null, runningState({ status: "paused" }), { x: 0, y: 1 });
+
+    return perpendicular !== null && perpendicular.x === 0 && perpendicular.y === 1 &&
+      reversal === null &&
+      paused === null;
+  }
+
+  function isTurnInterpretation(interpretation, x, y) {
+    return interpretation !== null &&
+      interpretation.kind === "turn" &&
+      interpretation.turn.x === x && interpretation.turn.y === y;
+  }
+
+  function checkArrowKeysMapToTurns() {
+    return isTurnInterpretation(interpretKey("ArrowUp"), 0, -1) &&
+      isTurnInterpretation(interpretKey("ArrowDown"), 0, 1) &&
+      isTurnInterpretation(interpretKey("ArrowLeft"), -1, 0) &&
+      isTurnInterpretation(interpretKey("ArrowRight"), 1, 0);
+  }
+
+  function checkWasdMapsToTurns() {
+    return isTurnInterpretation(interpretKey("w"), 0, -1) &&
+      isTurnInterpretation(interpretKey("W"), 0, -1) &&
+      isTurnInterpretation(interpretKey("s"), 0, 1) &&
+      isTurnInterpretation(interpretKey("S"), 0, 1) &&
+      isTurnInterpretation(interpretKey("a"), -1, 0) &&
+      isTurnInterpretation(interpretKey("A"), -1, 0) &&
+      isTurnInterpretation(interpretKey("d"), 1, 0) &&
+      isTurnInterpretation(interpretKey("D"), 1, 0);
+  }
+
+  function checkPauseKeysMapToPause() {
+    var space = interpretKey(" ");
+    var spacebar = interpretKey("Spacebar");
+    var lower = interpretKey("p");
+    var upper = interpretKey("P");
+
+    return space !== null && space.kind === "pause" &&
+      spacebar !== null && spacebar.kind === "pause" &&
+      lower !== null && lower.kind === "pause" &&
+      upper !== null && upper.kind === "pause";
+  }
+
+  function checkRestartKeyMapsToRestart() {
+    var lower = interpretKey("r");
+    var upper = interpretKey("R");
+
+    return lower !== null && lower.kind === "restart" &&
+      upper !== null && upper.kind === "restart";
+  }
+
+  function checkUnknownKeysMapToNothing() {
+    return interpretKey("q") === null &&
+      interpretKey("Enter") === null &&
+      interpretKey("F5") === null;
   }
 
   // A deterministic stand-in for localStorage, so the checks never touch the
@@ -495,8 +583,8 @@
     var next = null;
     var touches = countStorageAccesses(function () {
       var state = runningState();
-      for (var i = 0; i < 5; i++) state = step(state, null);
-      next = step(state, { x: 0, y: 1 });
+      for (var i = 0; i < 5; i++) state = advanceTick(state, null);
+      next = advanceTick(state, { x: 0, y: 1 });
     });
 
     return touches === 0 &&
@@ -506,8 +594,8 @@
       initialState().bestScore === undefined;
   }
 
-  function checkWallGameOver() {
-    var wallState = runningState({
+  function checkBoardEdgeGameOver() {
+    var edgeState = runningState({
       snake: [
         { x: 19, y: 10 },
         { x: 18, y: 10 },
@@ -515,19 +603,19 @@
       ],
       direction: { x: 1, y: 0 }
     });
-    var next = step(wallState, null);
+    var next = advanceTick(edgeState, null);
     return next.status === "game-over" &&
       next.snake[0].x === 19 && next.snake[0].y === 10;
   }
 
   function occupiedBy(snake, cell) {
     return snake.some(function (segment) {
-      return segment.x === cell.x && segment.y === cell.y;
+      return sameCell(segment, cell);
     });
   }
 
   function checkAppleGrowsAndScores() {
-    var next = step(runningState({ apple: { x: 6, y: 5 } }), null);
+    var next = advanceTick(runningState({ apple: { x: 6, y: 5 } }), null);
     return next.status === "running" &&
       next.snake.length === 4 &&
       next.snake[0].x === 6 && next.snake[0].y === 5 &&
@@ -536,17 +624,17 @@
   }
 
   function checkAppleRespawnsImmediately() {
-    var next = step(runningState({ apple: { x: 6, y: 5 } }), null);
+    var next = advanceTick(runningState({ apple: { x: 6, y: 5 } }), null);
     return next.apple !== null &&
       !occupiedBy(next.snake, next.apple);
   }
 
   function checkAppleNeverSpawnsOnSnake() {
-    var started = step(initialState(), { x: 1, y: 0 });
+    var started = advanceTick(initialState(), { x: 1, y: 0 });
     if (started.status !== "running" || started.apple === null) return false;
     if (occupiedBy(started.snake, started.apple)) return false;
 
-    var afterEating = step(runningState({ apple: { x: 6, y: 5 } }), null);
+    var afterEating = advanceTick(runningState({ apple: { x: 6, y: 5 } }), null);
     return afterEating.apple !== null &&
       !occupiedBy(afterEating.snake, afterEating.apple);
   }
@@ -563,7 +651,7 @@
       direction: { x: 1, y: 0 },
       apple: { x: 0, y: 0 }
     });
-    var next = step(curled, null);
+    var next = advanceTick(curled, null);
     return next.status === "game-over" &&
       next.snake[0].x === 5 && next.snake[0].y === 5 &&
       next.score === 0;
@@ -583,7 +671,7 @@
   }
 
   function checkTailVacatingCellLegal() {
-    var next = step(tailVacatingState({ x: 0, y: 0 }), null);
+    var next = advanceTick(tailVacatingState({ x: 0, y: 0 }), null);
     return next.status === "running" &&
       next.snake.length === 4 &&
       next.snake[0].x === 5 && next.snake[0].y === 6 &&
@@ -592,7 +680,7 @@
   }
 
   function checkTailCellFatalOnAppleTick() {
-    var next = step(tailVacatingState({ x: 5, y: 6 }), null);
+    var next = advanceTick(tailVacatingState({ x: 5, y: 6 }), null);
     return next.status === "game-over" &&
       next.snake[0].x === 5 && next.snake[0].y === 5;
   }
@@ -600,9 +688,11 @@
   function checkScoreVisibleDuringRun() {
     var readout = document.getElementById("score");
     if (!readout) return false;
-    renderScore({ score: 30 });
+
+    // Drive the real render path, then put the play view back as it was.
+    render(runningState({ score: 30 }));
     var shown = readout.textContent === "30";
-    renderScore({ score: 0 });
+    render(initialState());
     return shown;
   }
 
@@ -637,7 +727,7 @@
       apple: null,
       score: 90
     });
-    var full = step(fullState, null);
+    var full = advanceTick(fullState, null);
     if (full.status !== "won" ||
         full.score !== 90 ||
         full.apple !== null ||
@@ -645,7 +735,7 @@
 
     // The last Apple fills the final free cell: the Run is Won after growth,
     // and eating that Apple still scores.
-    var lastApple = step(runningState({
+    var lastApple = advanceTick(runningState({
       snake: fullBoardSnake().slice(0, -1),
       direction: { x: 0, y: 1 },
       apple: { x: 0, y: 1 },
@@ -660,8 +750,8 @@
 
   function checkRestartFromWon() {
     var won = runningState({ status: "won", score: 90 });
-    if (!canRestart(won.status) || !isRestartKey("R")) return false;
-    if (canRestart("running")) return false;
+    if (!isEnded(won.status) || !isRestartKey("R")) return false;
+    if (isEnded("running")) return false;
 
     var fresh = freshRunState();
     return fresh.status === "running" &&
@@ -690,8 +780,8 @@
       apple: { x: 12, y: 5 },
       score: 30
     }));
-    var afterTick = step(paused, null);
-    var afterTurn = step(paused, { x: 0, y: -1 });
+    var afterTick = advanceTick(paused, null);
+    var afterTurn = advanceTick(paused, { x: 0, y: -1 });
 
     return paused.status === "paused" &&
       sameState(afterTick, paused) &&
@@ -710,7 +800,14 @@
       { name: "Snake advances exactly one cell per Tick", run: checkOneCellPerTick },
       { name: "A queued Turn is applied on the next Tick", run: checkTurnAppliedNextTick },
       { name: "A reversal is dropped", run: checkReversalDropped },
-      { name: "Hitting a Board edge ends the Run with Game Over", run: checkWallGameOver },
+      { name: "A second Turn in the same Tick is dropped", run: checkSecondTurnDroppedInSameTick },
+      { name: "A perpendicular Turn is queued and a reversal is not", run: checkPerpendicularTurnQueuedAndReversalNot },
+      { name: "Arrow keys map to the four Turns", run: checkArrowKeysMapToTurns },
+      { name: "WASD maps to the four Turns", run: checkWasdMapsToTurns },
+      { name: "Space and P map to pause", run: checkPauseKeysMapToPause },
+      { name: "R maps to restart", run: checkRestartKeyMapsToRestart },
+      { name: "Unknown keys map to nothing", run: checkUnknownKeysMapToNothing },
+      { name: "Hitting a Board edge ends the Run with Game Over", run: checkBoardEdgeGameOver },
       { name: "Eating an Apple grows the Snake by one Segment and adds 10 to the Score", run: checkAppleGrowsAndScores },
       { name: "The next Apple appears the moment one is eaten", run: checkAppleRespawnsImmediately },
       { name: "An Apple never appears under the Snake", run: checkAppleNeverSpawnsOnSnake },
@@ -791,7 +888,6 @@
   }
 
   function drawCell(cellPosition, color) {
-    if (!cellPosition) return;
     var cell = layout.cell;
     ctx.fillStyle = color;
     ctx.fillRect(
@@ -877,12 +973,22 @@
   }
 
   function updateHud() {
-    document.getElementById("score").textContent = String(state.score);
+    renderScore(state);
     document.getElementById("hud-best").textContent = String(bestScore.get());
     // The HUD carries the live readout while a Run is in play. The end cards
-    // and the idle screen repeat those numbers, so it steps aside for them.
+    // and the idle screen repeat those numbers, so it yields to them.
     document.getElementById("hud").hidden =
-      state.status === "idle" || state.status === "game-over" || state.status === "won";
+      state.status === "idle" || isEnded(state.status);
+  }
+
+  // Game Over and Won share one end card: a heading, one line on how the Run
+  // ended, the final Score and Best Score, and how to start again.
+  function endCard(heading, line) {
+    return "<h1>" + heading + "</h1>" +
+      "<p>" + line + "</p>" +
+      "<p class=\"final\">Score: " + state.score + "</p>" +
+      "<p class=\"final\">Best Score: " + bestScore.get() + "</p>" +
+      "<p class=\"start\">Press R to start a new Run.</p>";
   }
 
   function syncOverlay() {
@@ -901,24 +1007,19 @@
         "<p class=\"hint\">Space or P pauses. R restarts after the Run ends.</p>";
     } else if (state.status === "game-over") {
       overlay.hidden = false;
-      card.innerHTML =
-        "<h1>Game Over</h1>" +
-        "<p class=\"final\">Score: " + state.score + "</p>" +
-        "<p class=\"final\">Best Score: " + bestScore.get() + "</p>" +
-        "<p class=\"start\">Press R to start a new Run.</p>";
+      card.innerHTML = endCard(
+        "Game Over",
+        "The Snake hit the Board edge or its own Segment."
+      );
     } else if (state.status === "won") {
       overlay.hidden = false;
-      card.innerHTML =
-        "<h1>Won</h1>" +
-        "<p>The Snake filled the Board.</p>" +
-        "<p class=\"final\">Score: " + state.score + "</p>" +
-        "<p class=\"final\">Best Score: " + bestScore.get() + "</p>" +
-        "<p class=\"start\">Press R to start a new Run.</p>";
+      card.innerHTML = endCard("Won", "The Snake filled the Board.");
     } else if (state.status === "paused") {
+      // The HUD keeps showing the Score while Paused; the card need only say
+      // that nothing is moving and how to resume.
       overlay.hidden = false;
       card.innerHTML =
         "<h1>Paused</h1>" +
-        "<p class=\"final\">Score: " + state.score + "</p>" +
         "<p class=\"start\">Press Space or P to resume the Run.</p>";
     } else {
       overlay.hidden = true;
@@ -935,32 +1036,29 @@
 
   function startLoop() {
     if (timer !== null) return;
+    // The loop exists only while a Run is Running: pausing or ending the Run
+    // stops it, so a Tick never lands on a Paused Run.
     timer = setInterval(function () {
-      // A paused Run never advances: the loop must not exist while Paused.
-      if (state.status !== "running") {
-        stopLoop();
-        return;
-      }
-      state = step(state, pendingTurn);
+      state = advanceTick(state, pendingTurn);
       pendingTurn = null;
       // A Run's Score is final only when it ends; a winning Apple still counts.
-      if (state.status === "game-over" || state.status === "won") {
-        bestScore.record(state.score);
-      }
+      if (isEnded(state.status)) bestScore.record(state.score);
       render(state);
       syncOverlay();
-      if (state.status !== "running") stopLoop();
+      if (isEnded(state.status)) stopLoop();
     }, TICK_MS);
   }
 
   function freshRunState() {
     // A fresh Run begins on its first Tick, so the Apple is placed at once.
-    return step(initialState(), { x: 1, y: 0 });
+    return advanceTick(initialState(), { x: 1, y: 0 });
   }
 
   function pauseRun() {
-    if (state.status !== "running") return;
-    state = togglePause(state);
+    // Only a Running Run pauses; togglePause returns the same state otherwise.
+    var paused = togglePause(state);
+    if (paused === state) return;
+    state = paused;
     pendingTurn = null;
     stopLoop();
     render(state);
@@ -995,10 +1093,6 @@
     return key === "r" || key === "R";
   }
 
-  function canRestart(status) {
-    return status === "game-over" || status === "won";
-  }
-
   var KEY_TURNS = {
     ArrowUp: { x: 0, y: -1 },
     w: { x: 0, y: -1 },
@@ -1014,39 +1108,50 @@
     D: { x: 1, y: 0 }
   };
 
-  function onKeyDown(event) {
-    var turn = KEY_TURNS[event.key];
+  // Turns a key press into what the player meant. Anything unrecognised maps
+  // to null and is left to the browser.
+  function interpretKey(key) {
+    var turn = KEY_TURNS[key];
+    if (turn) return { kind: "turn", turn: turn };
+    if (key === " " || key === "Spacebar" || key === "p" || key === "P") {
+      return { kind: "pause" };
+    }
+    if (isRestartKey(key)) return { kind: "restart" };
+    return null;
+  }
 
-    if (event.key === " " || event.key === "Spacebar" || event.key === "p" || event.key === "P") {
-      event.preventDefault();
+  function applyTurnKey(turn) {
+    if (state.status === "idle") {
+      state = advanceTick(state, turn);
+      pendingTurn = null;
+      if (state.status === "running") {
+        render(state);
+        syncOverlay();
+        startLoop();
+      }
+      return;
+    }
+
+    pendingTurn = queueTurn(pendingTurn, state, turn);
+  }
+
+  function onKeyDown(event) {
+    var interpretation = interpretKey(event.key);
+    if (!interpretation) return;
+
+    event.preventDefault();
+
+    if (interpretation.kind === "turn") {
+      applyTurnKey(interpretation.turn);
+      return;
+    }
+
+    if (interpretation.kind === "pause") {
       togglePauseRun();
       return;
     }
 
-    if (turn) {
-      event.preventDefault();
-
-      if (state.status === "idle") {
-        state = step(state, turn);
-        pendingTurn = null;
-        if (state.status === "running") {
-          render(state);
-          syncOverlay();
-          startLoop();
-        }
-        return;
-      }
-
-      if (state.status === "running" && pendingTurn === null && isTurn(state.direction, turn)) {
-        pendingTurn = turn;
-      }
-      return;
-    }
-
-    if (isRestartKey(event.key) && canRestart(state.status)) {
-      event.preventDefault();
-      startFreshRun();
-    }
+    if (isEnded(state.status)) startFreshRun();
   }
 
   function boot() {
